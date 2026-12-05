@@ -1,5 +1,12 @@
 # Olist E-commerce Performance & Delivery Experience Dashboard
 
+## Dashboard
+
+![Overview](01_overview.png)
+![Sales](02_sales.png)
+![Delivery](03_delivery.png)
+![Customers](04_customers.png)
+
 **Power BI · DAX · SQL · Python (pandas) · Star-schema data modelling**
 
 An end-to-end analytics project on ~100,000 real orders from Olist, a Brazilian e-commerce marketplace (2017–2018). Raw transactional tables are cleaned in Python, modelled as a star schema, explored with SQL, and presented in a 4-page interactive Power BI report for a business audience.
