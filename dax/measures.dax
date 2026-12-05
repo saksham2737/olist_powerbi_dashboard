@@ -1,0 +1,263 @@
+// =====================================================================================
+// measures.dax  |  Olist E-commerce Performance & Delivery Experience dashboard
+// -------------------------------------------------------------------------------------
+// How to use: in Power BI Desktop, Home > Enter Data > create an empty table named
+// "_Measures". Then for each block below: select _Measures > New measure > paste the
+// line(s) starting with the measure name. Set the format listed in the [Format] comment.
+//
+// Tables (from data/clean):  fact_sales, fact_orders, dim_customer, dim_product,
+//                            dim_seller, dim_date
+// Revenue definition: item price of orders that were not canceled/unavailable,
+// in Brazilian Reais (R$). Freight is reported separately.
+// =====================================================================================
+
+
+// ---------------------------------------------------------------- 1. Sales KPIs ------
+
+// [Format] Currency R$, 0 decimals
+Revenue =
+CALCULATE ( SUM ( fact_sales[item_price] ), fact_sales[is_canceled] = 0 )
+
+// [Format] Currency R$, 0 decimals
+Freight =
+CALCULATE ( SUM ( fact_sales[item_freight] ), fact_sales[is_canceled] = 0 )
+
+// [Format] Percentage, 1 decimal
+Freight % of Revenue =
+DIVIDE ( [Freight], [Revenue] )
+
+// [Format] Whole number, thousands separator
+Orders =
+CALCULATE ( DISTINCTCOUNT ( fact_sales[order_id] ), fact_sales[is_canceled] = 0 )
+
+// [Format] Currency R$, 2 decimals
+Avg Order Value =
+DIVIDE ( [Revenue], [Orders] )
+
+// [Format] Whole number
+Customers =
+CALCULATE ( DISTINCTCOUNT ( fact_sales[customer_unique_id] ), fact_sales[is_canceled] = 0 )
+
+// [Format] Whole number
+Items Sold =
+CALCULATE ( COUNTROWS ( fact_sales ), fact_sales[is_canceled] = 0 )
+
+// [Format] Percentage, 1 decimal
+Cancellation Rate % =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[is_canceled] = 1 ),
+    COUNTROWS ( fact_orders )
+)
+
+
+// ---------------------------------------------------------- 2. Time intelligence ----
+// Requires dim_date marked as a date table (Table tools > Mark as date table > date).
+
+// [Format] Currency R$, 0 decimals
+Revenue PY =
+CALCULATE ( [Revenue], SAMEPERIODLASTYEAR ( dim_date[date] ) )
+
+// [Format] Percentage, 1 decimal
+Revenue YoY % =
+DIVIDE ( [Revenue] - [Revenue PY], [Revenue PY] )
+
+// [Format] Currency R$, 0 decimals
+Revenue PM =
+CALCULATE ( [Revenue], DATEADD ( dim_date[date], -1, MONTH ) )
+
+// [Format] Percentage, 1 decimal
+Revenue MoM % =
+DIVIDE ( [Revenue] - [Revenue PM], [Revenue PM] )
+
+// [Format] Currency R$, 0 decimals
+Revenue YTD =
+TOTALYTD ( [Revenue], dim_date[date] )
+
+// [Format] Currency R$, 0 decimals
+Revenue Running Total =
+CALCULATE (
+    [Revenue],
+    FILTER ( ALLSELECTED ( dim_date[date] ), dim_date[date] <= MAX ( dim_date[date] ) )
+)
+
+// [Format] Currency R$, 0 decimals   (3-month moving average, smooths the Nov-17 spike)
+// Use on a monthly line chart (X axis = dim_date[year_month]).
+Revenue 3M Moving Avg =
+VAR Last3Months =
+    DATESINPERIOD ( dim_date[date], MAX ( dim_date[date] ), -3, MONTH )
+RETURN
+    DIVIDE ( CALCULATE ( [Revenue], Last3Months ), 3 )
+
+
+// ------------------------------------------------- 3. Category & seller analysis ----
+
+// [Format] Percentage, 1 decimal
+Revenue Share % =
+DIVIDE ( [Revenue], CALCULATE ( [Revenue], ALLSELECTED ( dim_product[category] ) ) )
+
+// [Format] Whole number
+Category Rank =
+IF (
+    HASONEVALUE ( dim_product[category] ),
+    RANKX ( ALLSELECTED ( dim_product[category] ), [Revenue], , DESC, DENSE )
+)
+
+// [Format] Whole number
+Active Sellers =
+CALCULATE ( DISTINCTCOUNT ( fact_sales[seller_id] ), fact_sales[is_canceled] = 0 )
+
+// [Format] Currency R$, 0 decimals
+Revenue per Seller =
+DIVIDE ( [Revenue], [Active Sellers] )
+
+// [Format] Percentage, 1 decimal   (Pareto: share of revenue made by the top 20% of sellers)
+Top 20% Sellers Revenue Share =
+VAR SellersWithSales =
+    FILTER ( ALL ( dim_seller[seller_id] ), [Revenue] > 0 )
+VAR TopN_Count =
+    ROUNDUP ( COUNTROWS ( SellersWithSales ) * 0.2, 0 )
+VAR TopSellers =
+    TOPN ( TopN_Count, SellersWithSales, [Revenue], DESC )
+RETURN
+    DIVIDE (
+        CALCULATE ( [Revenue], TopSellers ),
+        CALCULATE ( [Revenue], ALL ( dim_seller ) )
+    )
+
+// [Format] Percentage, 1 decimal   (for a Pareto chart: X axis = seller_id sorted by Revenue)
+Seller Cumulative Revenue % =
+VAR CurrentRevenue = [Revenue]
+VAR Cumulative =
+    SUMX (
+        FILTER ( ALLSELECTED ( dim_seller[seller_id] ), [Revenue] >= CurrentRevenue ),
+        [Revenue]
+    )
+RETURN
+    DIVIDE ( Cumulative, CALCULATE ( [Revenue], ALLSELECTED ( dim_seller[seller_id] ) ) )
+
+
+// ------------------------------------------------------ 4. Delivery operations -------
+
+// [Format] Whole number
+Delivered Orders =
+CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[is_delivered] = 1 )
+
+// [Format] Whole number
+Late Orders =
+CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[is_late] = 1 )
+
+// [Format] Percentage, 1 decimal
+Late Delivery % =
+DIVIDE ( [Late Orders], [Delivered Orders] )
+
+// [Format] Percentage, 1 decimal
+On-Time Delivery % =
+1 - [Late Delivery %]
+
+// [Format] Percentage, 1 decimal   (item level: use this one with dim_seller or dim_product,
+// because fact_orders has no seller/product relationship)
+Late Item % =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( fact_sales ), fact_sales[is_late] = 1 ),
+    CALCULATE ( COUNTROWS ( fact_sales ), NOT ISBLANK ( fact_sales[is_late] ) )
+)
+
+// [Format] Decimal, 1 decimal
+Avg Delivery Days =
+AVERAGE ( fact_orders[delivery_days] )
+
+// [Format] Decimal, 1 decimal
+Avg Promised Days =
+AVERAGE ( fact_orders[promised_days] )
+
+// [Format] Decimal, 1 decimal   (how many days earlier than promised the average order arrives)
+Avg Delivery Buffer Days =
+[Avg Promised Days] - [Avg Delivery Days]
+
+// [Format] Decimal, 1 decimal
+Avg Seller Handling Days =
+AVERAGE ( fact_orders[seller_to_carrier_days] )
+
+// [Format] Decimal, 1 decimal
+Avg Carrier Transit Days =
+AVERAGE ( fact_orders[carrier_to_customer_days] )
+
+// [Format] Decimal, 1 decimal
+Avg Days Late (late orders) =
+CALCULATE ( AVERAGE ( fact_orders[days_late] ), fact_orders[is_late] = 1 )
+
+
+// ---------------------------------------------------- 5. Customer experience ---------
+
+// [Format] Decimal, 2 decimals   (order level, use with delivery / customer visuals)
+Avg Review Score =
+AVERAGE ( fact_orders[review_score] )
+
+// [Format] Decimal, 2 decimals   (item level, use with product category / seller visuals)
+Avg Review (Product) =
+AVERAGE ( fact_sales[review_score] )
+
+// [Format] Percentage, 1 decimal
+Negative Review % =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[review_score] <= 2 ),
+    CALCULATE ( COUNTROWS ( fact_orders ), NOT ISBLANK ( fact_orders[review_score] ) )
+)
+
+// [Format] Decimal, 2 decimals
+Avg Review | On Time =
+CALCULATE ( [Avg Review Score], fact_orders[is_late] = 0 )
+
+// [Format] Decimal, 2 decimals
+Avg Review | Late =
+CALCULATE ( [Avg Review Score], fact_orders[is_late] = 1 )
+
+// [Format] Decimal, 2 decimals   (headline: stars lost when an order is late)
+Review Gap (On Time - Late) =
+[Avg Review | On Time] - [Avg Review | Late]
+
+// [Format] Percentage, 1 decimal   (late orders are a small share of orders but a big share of complaints)
+Late Share of Negative Reviews =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[review_score] <= 2, fact_orders[is_late] = 1 ),
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[review_score] <= 2, fact_orders[is_delivered] = 1 )
+)
+
+
+// ------------------------------------------------------------ 6. Customer loyalty ----
+
+// [Format] Percentage, 2 decimals   (all-time: dim_customer is not filtered by date)
+Repeat Customer Rate % =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( dim_customer ), dim_customer[is_repeat_customer] = 1 ),
+    COUNTROWS ( dim_customer )
+)
+
+// [Format] Percentage, 1 decimal   (filtered by date: share of orders from returning customers)
+Repeat Order Share % =
+DIVIDE (
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[customer_type] = "Repeat", fact_orders[is_canceled] = 0 ),
+    CALCULATE ( COUNTROWS ( fact_orders ), fact_orders[is_canceled] = 0 )
+)
+
+// [Format] Currency R$, 2 decimals
+Avg Customer Lifetime Value =
+AVERAGE ( dim_customer[lifetime_value] )
+
+
+// ------------------------------------------------ 7. Dynamic titles & formatting -----
+
+// Use as the title of the Executive Overview page (Format visual > Title > fx > Field value)
+Title Overview =
+"Revenue R$ " & FORMAT ( [Revenue] / 1e6, "0.0" ) & "M from "
+    & FORMAT ( [Orders], "#,0" ) & " orders | On-time delivery "
+    & FORMAT ( [On-Time Delivery %], "0.0%" )
+
+// Use as the title of the delivery vs review chart
+Title Review Gap =
+"Late orders score " & FORMAT ( [Review Gap (On Time - Late)], "0.0" )
+    & " stars lower than on-time orders"
+
+// Conditional formatting colour for late % (Format > Data colours > fx > Field value)
+Color Late % =
+SWITCH ( TRUE (), [Late Delivery %] >= 0.10, "#C0392B", [Late Delivery %] >= 0.06, "#E67E22", "#1E8449" )
